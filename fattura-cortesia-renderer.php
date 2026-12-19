@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/fattura-normativa.php';
+
 function invoicePdfEscapeText(string $value): string
 {
     $encoded = iconv('UTF-8', 'Windows-1252//TRANSLIT//IGNORE', $value);
@@ -281,9 +283,9 @@ function renderInvoiceCourtesyPdf(
         $stream .= invoicePdfText('COPIA DI CORTESIA', 398, 660, 'F3', 9, $muted);
     }
 
-    $issueDate = trim((string)($data['data_emissione'] ?? date('Y-m-d')));
-    $issueTimestamp = strtotime($issueDate);
-    $issueDate = $issueTimestamp === false ? $issueDate : date('d/m/Y', $issueTimestamp);
+    $documentDate = trim((string)($data['data_emissione'] ?? date('Y-m-d')));
+    $issueTimestamp = strtotime($documentDate);
+    $issueDate = $issueTimestamp === false ? $documentDate : date('d/m/Y', $issueTimestamp);
     $stream .= invoicePdfText('Data fattura: ' . $issueDate, 48, 575, 'F1', 11, $orange);
     $dueDate = trim((string)($data['data_scadenza'] ?? ''));
     if ($dueDate !== '') {
@@ -306,6 +308,7 @@ function renderInvoiceCourtesyPdf(
     $net = (float)($data['importo_netto'] ?? 0.0);
     $vat = (float)($data['iva_totale'] ?? 0.0);
     $stamp = (float)($data['importo_bollo'] ?? 0.0);
+    $stampCharged = $stamp > 0 && (int)($data['bollo_addebitato'] ?? 0) === 1;
     $total = (float)($data['importo_totale'] ?? ($net + $vat));
     $unitPrice = (float)($data['prezzo_unitario'] ?? $net);
     $vatRate = (float)($data['iva_percentuale'] ?? 0.0);
@@ -331,7 +334,7 @@ function renderInvoiceCourtesyPdf(
             'vat' => $vat,
         ];
     }
-    if ($stamp > 0 && (int)($data['bollo_addebitato'] ?? 0) === 1) {
+    if ($stampCharged) {
         $rows[] = ['description' => 'Imposta di bollo', 'quantity' => 1.0, 'unit_price' => $stamp, 'net' => $stamp, 'vat' => 0.0];
     }
 
@@ -385,7 +388,7 @@ function renderInvoiceCourtesyPdf(
     $stream .= invoicePdfText('SUBTOTALE', 390, $summaryTop, 'F3', 10, $orange);
     $stream .= invoicePdfText('EUR ' . number_format($net + $vat, 2, ',', '.'), 500, $summaryTop, 'F1', 10, $orange);
     $summaryTop -= 16;
-    if ($stamp > 0 && (int)($data['bollo_addebitato'] ?? 0) === 1) {
+    if ($stampCharged) {
         $stream .= invoicePdfText('Imposta di bollo', 390, $summaryTop, 'F1', 10, $orange);
         $stream .= invoicePdfText('EUR ' . number_format($stamp, 2, ',', '.'), 500, $summaryTop, 'F1', 10, $orange);
         $summaryTop -= 16;
@@ -400,15 +403,25 @@ function renderInvoiceCourtesyPdf(
 
     $footerY = 148;
     $natura = trim((string)($data['natura_iva'] ?? ''));
-    if ($natura === 'N2.2' || ((float)$vat === 0.0 && (string)($data['fornitore_regime_fiscale'] ?? '') === 'RF19')) {
-        $stream .= invoicePdfCenteredText('Operazione senza applicazione dell’IVA, effettuata ai sensi dell’articolo 1, commi da 54 a 89, L. n. 190 del 2014', 306, 220, 'F4', 9, $orange);
-        $stream .= invoicePdfCenteredText('così come modificato dalla L. n. 208 del 2015 e dalla L. n. 145 del 2018', 306, 205, 'F4', 9, $orange);
-        $stream .= invoicePdfCenteredText('Regime forfettario · Natura IVA N2.2', 306, 190, 'F4', 8, $orange);
+    $supplierRegime = trim((string)($data['fornitore_regime_fiscale'] ?? ''));
+    $stampNoteY = 178;
+    if ($vat === 0.0 && ($supplierRegime === 'RF19' || ($supplierRegime === '' && $natura === 'N2.2'))) {
+        $notices = invoiceForfettarioNotices($documentDate)['pdf'];
+        foreach ($notices as $lineIndex => $notice) {
+            $stream .= invoicePdfCenteredText($notice, 306, 220 - ($lineIndex * 13), 'F4', count($notices) > 2 ? 8 : 9, $orange);
+        }
+        $regimeY = 220 - (count($notices) * 13) - 2;
+        $stream .= invoicePdfCenteredText('Regime forfettario · Natura IVA N2.2', 306, $regimeY, 'F4', 8, $orange);
+        $stampNoteY = min($stampNoteY, $regimeY - 12);
     } elseif ($natura !== '') {
         $stream .= invoicePdfCenteredText('Natura IVA: ' . $natura, 306, 212, 'F4', 9, $orange);
     }
     if ($stamp > 0 && (int)($data['bollo_virtuale'] ?? 0) === 1) {
-        $stream .= invoicePdfCenteredText('Imposta di bollo da 2 euro assolta sull’originale per importi maggiori di 77,47 euro', 306, 178, 'F4', 9, $orange);
+        $stampNote = invoiceVirtualStampNotice($stamp);
+        if (!$stampCharged) {
+            $stampNote .= ' Compresa nel prezzo.';
+        }
+        $stream .= invoicePdfCenteredText($stampNote, 306, $stampNoteY, 'F4', 9, $orange);
     }
     $stream .= invoicePdfLine(45, $footerY, 550, $footerY, $line);
     $supplierFooter = array_merge(

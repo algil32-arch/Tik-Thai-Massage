@@ -1,8 +1,15 @@
 <?php
 
+require_once __DIR__ . '/fattura-normativa.php';
+
 function feMoney(float $value): string
 {
     return number_format($value, 2, '.', '');
+}
+
+function feVirtualStampAmount(float $eligibleTotal): float
+{
+    return round($eligibleTotal, 2) > 77.47 ? 2.0 : 0.0;
 }
 
 function feSafeAscii(string $value): string
@@ -64,11 +71,54 @@ function feSupplierEmail(array $payload): string
     return $supplierEmail;
 }
 
+/**
+ * @return array{indirizzo: string, cap: string, comune: string, provincia: string}
+ */
+function feSupplierSeat(array $payload): array
+{
+    $address = feSafeAscii((string)($payload['fornitore_indirizzo'] ?? ''));
+    $postalCode = trim((string)($payload['fornitore_cap'] ?? ''));
+    $city = feSafeAscii((string)($payload['fornitore_citta'] ?? ''));
+    $province = strtoupper(trim((string)($payload['fornitore_provincia'] ?? '')));
+
+    if ($address === '' || strtoupper($address) === 'ND' || strlen($address) > 60) {
+        throw new InvalidArgumentException('Indirizzo della sede del professionista mancante o non valido (max 60 caratteri); completare il profilo con l’indirizzo reale.');
+    }
+    if (preg_match('/^\d{5}$/', $postalCode) !== 1) {
+        throw new InvalidArgumentException('CAP della sede del professionista mancante o non valido (5 cifre); completare il profilo.');
+    }
+    if ($city === '' || strtoupper($city) === 'ND' || strlen($city) > 60) {
+        throw new InvalidArgumentException('Comune della sede del professionista mancante o non valido; completare il profilo.');
+    }
+    if (preg_match('/^[A-Z]{2}$/', $province) !== 1) {
+        throw new InvalidArgumentException('Provincia della sede del professionista mancante o non valida (sigla di 2 lettere); completare il profilo.');
+    }
+
+    return ['indirizzo' => $address, 'cap' => $postalCode, 'comune' => $city, 'provincia' => $province];
+}
+
+const FE_ARUBA_TRANSMITTER_ID = '01879020517';
+
+function feProgressivoInvio(int $invoiceId): string
+{
+    $progressive = strtoupper(base_convert((string)$invoiceId, 10, 36));
+    if ($invoiceId <= 0 || strlen($progressive) > 5) {
+        throw new InvalidArgumentException('ID fattura fuori intervallo per il progressivo di invio.');
+    }
+    return str_pad($progressive, 5, '0', STR_PAD_LEFT);
+}
+
+function feArubaUploadFilename(int $invoiceId): string
+{
+    return 'IT' . FE_ARUBA_TRANSMITTER_ID . '_' . feProgressivoInvio($invoiceId) . '.xml';
+}
+
 function buildFatturaElettronicaXml(array $payload): string
 {
     $supplierVat = feSupplierVat($payload);
     $supplierCf = feSupplierTaxCode($payload);
     $supplierEmail = feSupplierEmail($payload);
+    $supplierSeat = feSupplierSeat($payload);
     $customerVat = preg_replace('/\D+/', '', (string)($payload['cliente_piva'] ?? '')) ?? '';
     $customerCf = strtoupper(trim((string)($payload['cliente_cf'] ?? '')));
 
@@ -93,8 +143,8 @@ function buildFatturaElettronicaXml(array $payload): string
     $idTrasmittente = $doc->createElement('IdTrasmittente');
     $datiTrasmissione->appendChild($idTrasmittente);
     feText($doc, $idTrasmittente, 'IdPaese', 'IT');
-    feText($doc, $idTrasmittente, 'IdCodice', $supplierVat);
-    feText($doc, $datiTrasmissione, 'ProgressivoInvio', str_pad((string)($payload['progressivo_invio'] ?? $payload['id'] ?? 1), 5, '0', STR_PAD_LEFT));
+    feText($doc, $idTrasmittente, 'IdCodice', FE_ARUBA_TRANSMITTER_ID);
+    feText($doc, $datiTrasmissione, 'ProgressivoInvio', feProgressivoInvio((int)($payload['id'] ?? 1)));
     feText($doc, $datiTrasmissione, 'FormatoTrasmissione', 'FPR12');
     feText($doc, $datiTrasmissione, 'CodiceDestinatario', $recipientCode);
     if ($recipientCode === '0000000' && $customerPec !== '') {
@@ -129,11 +179,10 @@ function buildFatturaElettronicaXml(array $payload): string
 
     $cedenteSede = $doc->createElement('Sede');
     $cedente->appendChild($cedenteSede);
-    feText($doc, $cedenteSede, 'Indirizzo', feSafeAscii((string)($payload['fornitore_indirizzo'] ?? 'ND')) ?: 'ND');
-    feText($doc, $cedenteSede, 'CAP', str_pad(substr((preg_replace('/\D+/', '', (string)($payload['fornitore_cap'] ?? '00100')) ?? '00100'), 0, 5), 5, '0', STR_PAD_LEFT));
-    feText($doc, $cedenteSede, 'Comune', feSafeAscii((string)($payload['fornitore_citta'] ?? 'Roma')) ?: 'Roma');
-    $supplierProvince = strtoupper(trim((string)($payload['fornitore_provincia'] ?? 'RM')));
-    feText($doc, $cedenteSede, 'Provincia', $supplierProvince !== '' ? substr($supplierProvince, 0, 2) : 'RM');
+    feText($doc, $cedenteSede, 'Indirizzo', $supplierSeat['indirizzo']);
+    feText($doc, $cedenteSede, 'CAP', $supplierSeat['cap']);
+    feText($doc, $cedenteSede, 'Comune', $supplierSeat['comune']);
+    feText($doc, $cedenteSede, 'Provincia', $supplierSeat['provincia']);
     feText($doc, $cedenteSede, 'Nazione', 'IT');
 
     $contatti = $doc->createElement('Contatti');
@@ -183,27 +232,13 @@ function buildFatturaElettronicaXml(array $payload): string
     $body->appendChild($datiGenerali);
     $datiGeneraliDocumento = $doc->createElement('DatiGeneraliDocumento');
     $datiGenerali->appendChild($datiGeneraliDocumento);
+    $documentDate = (string)($payload['data_emissione'] ?? date('Y-m-d'));
     feText($doc, $datiGeneraliDocumento, 'TipoDocumento', (string)($payload['tipo_documento'] ?? 'TD01'));
     feText($doc, $datiGeneraliDocumento, 'Divisa', 'EUR');
-    feText($doc, $datiGeneraliDocumento, 'Data', (string)($payload['data_emissione'] ?? date('Y-m-d')));
+    feText($doc, $datiGeneraliDocumento, 'Data', $documentDate);
     feText($doc, $datiGeneraliDocumento, 'Numero', feSafeAscii((string)($payload['numero_fattura'] ?? '')));
-    feText($doc, $datiGeneraliDocumento, 'Causale', 'Professione esercitata ai sensi della Legge 14 gennaio 2013, n. 4');
 
     $total = (float)($payload['importo_totale'] ?? 0.0);
-    $stampAmount = (float)($payload['importo_bollo'] ?? 0.0);
-    $useVirtualStamp = (int)($payload['bollo_virtuale'] ?? 0) === 1;
-    if (!$useVirtualStamp && $stampAmount <= 0 && $total > 77.47) {
-        $useVirtualStamp = true;
-        $stampAmount = 2.00;
-    }
-    if ($useVirtualStamp && $stampAmount > 0) {
-        $datiBollo = $doc->createElement('DatiBollo');
-        $datiGeneraliDocumento->appendChild($datiBollo);
-        feText($doc, $datiBollo, 'BolloVirtuale', 'SI');
-        feText($doc, $datiBollo, 'ImportoBollo', feMoney($stampAmount));
-    }
-    feText($doc, $datiGeneraliDocumento, 'ImportoTotaleDocumento', feMoney($total));
-
     $lines = $payload['righe'] ?? [];
     if (!is_array($lines) || count($lines) === 0) {
         $lineNet = (float)($payload['line_importo_netto'] ?? $total);
@@ -224,8 +259,9 @@ function buildFatturaElettronicaXml(array $payload): string
 
     $lineNumber = 1;
     $grouped = [];
+    $stampBase = 0.0;
     $defaultNature = trim((string)($payload['natura_iva'] ?? ''));
-    $referenceLaw = 'L. 190/2014, art. 1, commi 54-89';
+    $referenceLaw = $regime === 'RF19' ? invoiceForfettarioNotices($documentDate)['reference'] : null;
     foreach ($lines as $line) {
         $qty = (float)($line['quantita'] ?? 1.0);
         $unitPrice = (float)($line['prezzo_unitario'] ?? 0.0);
@@ -236,6 +272,10 @@ function buildFatturaElettronicaXml(array $payload): string
         if ($vatRate == 0.0 && $nature === '') {
             $nature = 'N2.2';
         }
+        $lineNetText = feMoney($lineNet);
+        if ($vatRate == 0.0 && in_array($nature, ['N2.1', 'N2.2', 'N3.5', 'N3.6', 'N4'], true)) {
+            $stampBase += (float)$lineNetText;
+        }
 
         $dettaglio = $doc->createElement('DettaglioLinee');
         $datiBeniServizi->appendChild($dettaglio);
@@ -243,7 +283,7 @@ function buildFatturaElettronicaXml(array $payload): string
         feText($doc, $dettaglio, 'Descrizione', feSafeAscii((string)($line['descrizione'] ?? 'Prestazione')) ?: 'Prestazione');
         feText($doc, $dettaglio, 'Quantita', feMoney($qty));
         feText($doc, $dettaglio, 'PrezzoUnitario', feMoney($unitPrice));
-        feText($doc, $dettaglio, 'PrezzoTotale', feMoney($lineNet));
+        feText($doc, $dettaglio, 'PrezzoTotale', $lineNetText);
         feText($doc, $dettaglio, 'AliquotaIVA', feMoney($vatRate));
         if ($vatRate == 0.0 && $nature !== '') {
             feText($doc, $dettaglio, 'Natura', $nature);
@@ -262,6 +302,28 @@ function buildFatturaElettronicaXml(array $payload): string
         $grouped[$key]['vat'] += $lineVat;
     }
 
+    $stampAmount = feVirtualStampAmount($stampBase);
+    if ($stampAmount > 0) {
+        $datiBollo = $doc->createElement('DatiBollo');
+        $datiGeneraliDocumento->appendChild($datiBollo);
+        feText($doc, $datiBollo, 'BolloVirtuale', 'SI');
+        feText($doc, $datiBollo, 'ImportoBollo', feMoney($stampAmount));
+    }
+    feText($doc, $datiGeneraliDocumento, 'ImportoTotaleDocumento', feMoney($total));
+    feText($doc, $datiGeneraliDocumento, 'Causale', 'Professione esercitata ai sensi della Legge 14 gennaio 2013, n. 4');
+    if ($regime === 'RF19') {
+        foreach (invoiceForfettarioNotices($documentDate)['causale'] as $notice) {
+            feText($doc, $datiGeneraliDocumento, 'Causale', $notice);
+        }
+    }
+    if ($stampAmount > 0) {
+        $stampNotice = invoiceVirtualStampNotice($stampAmount);
+        if ((int)($payload['bollo_addebitato'] ?? 0) !== 1) {
+            $stampNotice .= ' Compresa nel prezzo.';
+        }
+        feText($doc, $datiGeneraliDocumento, 'Causale', $stampNotice);
+    }
+
     foreach ($grouped as $group) {
         $riepilogo = $doc->createElement('DatiRiepilogo');
         $datiBeniServizi->appendChild($riepilogo);
@@ -271,7 +333,7 @@ function buildFatturaElettronicaXml(array $payload): string
         }
         feText($doc, $riepilogo, 'ImponibileImporto', feMoney((float)$group['net']));
         feText($doc, $riepilogo, 'Imposta', feMoney((float)$group['vat']));
-        if ((float)$group['rate'] == 0.0 && $group['nature'] !== '') {
+        if ($referenceLaw !== null && (float)$group['rate'] == 0.0 && $group['nature'] === 'N2.2') {
             feText($doc, $riepilogo, 'RiferimentoNormativo', $referenceLaw);
         }
     }

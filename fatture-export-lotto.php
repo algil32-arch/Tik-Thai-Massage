@@ -28,6 +28,7 @@ function ensureRequiredInvoiceData(array $invoice): array
         feSupplierVat($invoice);
         feSupplierTaxCode($invoice);
         feSupplierEmail($invoice);
+        feSupplierSeat($invoice);
     } catch (InvalidArgumentException $exception) {
         $errors[] = $exception->getMessage();
     }
@@ -48,18 +49,6 @@ function ensureRequiredInvoiceData(array $invoice): array
 function buildFatturaPaXml(array $invoice): string
 {
     return buildFatturaElettronicaXml($invoice);
-}
-
-function invoiceFileName(array $invoice): string
-{
-    $supplierVat = feSupplierVat($invoice);
-
-    $number = preg_replace('/[^A-Za-z0-9]/', '', (string)$invoice['numero_fattura']) ?? '';
-    if ($number === '') {
-        $number = 'INV' . (int)$invoice['id'];
-    }
-
-    return 'IT' . $supplierVat . '_' . $number . '.xml';
 }
 
 function sendZipByEmail(string $zipPath, string $batchFolderName): bool
@@ -322,6 +311,17 @@ foreach ($byId as $invoice) {
         continue;
     }
 
+    try {
+        $fileName = feArubaUploadFilename((int)$invoice['id']);
+    } catch (InvalidArgumentException $error) {
+        $discarded[] = [
+            'id' => (int)$invoice['id'],
+            'numero' => (string)$invoice['numero_fattura'],
+            'motivo' => $error->getMessage(),
+        ];
+        continue;
+    }
+
     $xml = buildFatturaPaXml($invoice);
     if ($xml === '') {
         $discarded[] = [
@@ -331,8 +331,6 @@ foreach ($byId as $invoice) {
         ];
         continue;
     }
-
-    $fileName = invoiceFileName($invoice);
     $fullPath = $batchDir . '/' . $fileName;
     if (file_put_contents($fullPath, $xml) === false) {
         $discarded[] = [

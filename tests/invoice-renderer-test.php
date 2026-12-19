@@ -46,6 +46,12 @@ $nonChargedStamp = renderInvoiceCourtesyPdf('TS-2026-00002', array_replace($invo
     'bollo_addebitato' => 0,
     'importo_totale' => 100,
 ]));
+$invoice2027 = renderInvoiceCourtesyPdf('TS-2027-00001', array_replace($invoiceData, [
+    'data_emissione' => '2027-01-01',
+    'data_scadenza' => '2027-01-31',
+    'bollo_addebitato' => 0,
+    'importo_totale' => 100,
+]));
 
 if (!str_starts_with($invoice, '%PDF-1.4') || !str_ends_with($invoice, "%%EOF\n")) {
     throw new RuntimeException('La fattura non ha una struttura PDF valida.');
@@ -74,8 +80,25 @@ if (strpos($invoice, 'COPIA DI CORTESIA') !== false || strpos($courtesy, 'COPIA 
 if (strpos($courtesy, 'Non sostituisce il documento fiscale elettronico') === false) {
     throw new RuntimeException('La copia di cortesia manca della relativa avvertenza.');
 }
-if (strpos($nonChargedStamp, 'EUR 2,00') !== false || strpos($nonChargedStamp, 'Imposta di bollo da 2 euro assolta') === false) {
-    throw new RuntimeException('Il bollo virtuale non addebitato non è rappresentato correttamente.');
+$virtualStampNotice = 'Imposta di bollo di 2,00 euro assolta in modo virtuale ai sensi del D.M. 17/06/2014.';
+if (!str_contains($courtesy, $virtualStampNotice)
+    || !str_contains($nonChargedStamp, $virtualStampNotice . ' Compresa nel prezzo.')
+) {
+    throw new RuntimeException('Il PDF non riporta la dicitura del bollo virtuale.');
+}
+if (str_contains($nonChargedStamp, 'EUR 2,00')
+    || !str_contains($nonChargedStamp, 'EUR 100,00')
+    || str_contains($invoice, 'Compresa nel prezzo')
+) {
+    throw new RuntimeException('Il PDF non distingue il bollo incluso nel prezzo dal bollo addebitato a parte.');
+}
+if (!str_contains($invoice, 'L. n. 190 del 2014') || str_contains($invoice, 'D.Lgs. 117/2026')
+    || !str_contains($invoice2027, 'art. 234, comma 1')
+    || !str_contains($invoice2027, 'art. 157 del D.Lgs. 10/2026')
+    || !str_contains($invoice2027, 'art. 235, comma 4, D.Lgs. 117/2026')
+    || str_contains($invoice2027, 'L. n. 190 del 2014')
+) {
+    throw new RuntimeException('La dicitura PDF non corrisponde alla normativa alla data del documento.');
 }
 
 $fallbackDirectory = sys_get_temp_dir() . '/invoice-logo-fallback-' . bin2hex(random_bytes(4));

@@ -50,10 +50,7 @@ function createInvoiceXmlStub(string $invoiceNumber, array $context, string $cli
     $xml = buildFatturaElettronicaXml(array_merge($context, [
         'numero_fattura' => $invoiceNumber,
         'tipo_documento' => 'TD01',
-        'data_emissione' => date('Y-m-d'),
         'importo_totale' => $total,
-        'bollo_virtuale' => $total > 77.47 ? 1 : 0,
-        'importo_bollo' => $total > 77.47 ? 2.00 : 0.00,
         'natura_iva' => $vatPercent == 0.0 ? 'N2.2' : '',
         'line_descrizione' => $serviceName,
         'line_quantita' => 1.0,
@@ -61,7 +58,6 @@ function createInvoiceXmlStub(string $invoiceNumber, array $context, string $cli
         'line_importo_netto' => $price,
         'line_importo_iva' => 0.0,
         'line_iva_percentuale' => $vatPercent,
-        'progressivo_invio' => (int)($context['appointment_id'] ?? 1),
     ]));
 
     file_put_contents($path, $xml);
@@ -221,6 +217,7 @@ function generateInvoiceFromAppointment(PDO $pdo, int $appointmentId, bool $requ
     if ($requireOnlinePaid && ($appointment['metodo_pagamento'] ?? '') !== 'online') {
         throw new RuntimeException('La fattura da pagamento richiede un appuntamento pagato online.');
     }
+    feSupplierSeat($appointment);
 
     $appointmentReference = '[appuntamento:' . $appointmentId . ']';
     $linkedInvoiceStmt = $pdo->prepare(
@@ -253,6 +250,8 @@ function generateInvoiceFromAppointment(PDO $pdo, int $appointmentId, bool $requ
     $vatPercent = 0.0;
     $vat = 0.0;
     $total = $price;
+    $stampAmount = feVirtualStampAmount($price);
+    $virtualStamp = $stampAmount > 0 ? 1 : 0;
 
     $insertInvoice = $pdo->prepare(
         "INSERT INTO fatture
@@ -263,7 +262,7 @@ function generateInvoiceFromAppointment(PDO $pdo, int $appointmentId, bool $requ
          VALUES
             (:numero, 'TS', :data_emissione, DATE_ADD(:data_scadenza_base, INTERVAL 30 DAY), :cliente, :studio, :professionista,
              'TD01', CURDATE(), 'N2.2', 0,
-             0, 0, 0,
+             :bollo_virtuale, 0, :importo_bollo,
              :netto, :iva, :totale, 'emessa', :note, NOW())"
     );
     $insertInvoice->execute([
@@ -273,6 +272,8 @@ function generateInvoiceFromAppointment(PDO $pdo, int $appointmentId, bool $requ
         ':cliente' => $appointment['id_cliente'],
         ':studio' => $appointment['id_studio'],
         ':professionista' => $appointment['id_professionista'],
+        ':bollo_virtuale' => $virtualStamp,
+        ':importo_bollo' => feMoney($stampAmount),
         ':netto' => number_format($price, 2, '.', ''),
         ':iva' => number_format($vat, 2, '.', ''),
         ':totale' => number_format($total, 2, '.', ''),
@@ -330,17 +331,19 @@ function generateInvoiceFromAppointment(PDO $pdo, int $appointmentId, bool $requ
         'natura_iva' => 'N2.2',
         'importo_netto' => $price,
         'iva_totale' => $vat,
-        'bollo_virtuale' => $total > 77.47 ? 1 : 0,
+        'bollo_virtuale' => $virtualStamp,
         'bollo_addebitato' => 0,
-        'importo_bollo' => $total > 77.47 ? 2.0 : 0.0,
+        'importo_bollo' => $stampAmount,
         'importo_totale' => $total,
-        'data_emissione' => date('Y-m-d'),
+        'data_emissione' => $invoiceDate,
         'data_scadenza' => date('Y-m-d', strtotime('+30 days')),
         'modalita_pagamento' => 'Pagamento online (MP05)',
     ];
     $pdfPath = createInvoicePdfStub($invoiceNumber, $invoiceData);
     $xmlPath = createInvoiceXmlStub($invoiceNumber, [
+        'id' => $invoiceId,
         'appointment_id' => $appointmentId,
+        'data_emissione' => $invoiceDate,
         'cliente_nome' => (string)$appointment['cliente_nome'],
         'cliente_cognome' => (string)$appointment['cliente_cognome'],
         'cliente_ragione_sociale' => (string)($appointment['cliente_ragione_sociale'] ?? ''),

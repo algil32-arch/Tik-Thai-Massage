@@ -1,5 +1,7 @@
 <?php
 require_once __DIR__ . '/admin-auth.php';
+require_once __DIR__ . '/fattura-xml-builder.php';
+require_once __DIR__ . '/fattura-normativa.php';
 
 try {
     $pdo = dbConnection();
@@ -68,7 +70,6 @@ $form = [
     'data_prestazione' => '',
     'descrizione' => '',
     'imponibile' => '',
-    'addebita_bollo' => '0',
     'applica_rivalsa' => '0',
     'note' => '',
 ];
@@ -144,16 +145,25 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $validRecipientCode = $recipientCode === '' || preg_match('/^[A-Z0-9]{7}$/', $recipientCode) === 1;
         $validProvince = static fn(string $value): bool => preg_match('/^[A-Z]{2}$/', $value) === 1;
         $supplierCompanyLength = preg_match_all('/./us', $supplierCompanyName);
+        $validSupplierSeat = true;
+        try {
+            feSupplierSeat([
+                'fornitore_indirizzo' => $supplierAddress,
+                'fornitore_cap' => $supplierPostalCode,
+                'fornitore_citta' => $supplierCity,
+                'fornitore_provincia' => $supplierProvince,
+            ]);
+        } catch (InvalidArgumentException) {
+            $validSupplierSeat = false;
+        }
         $validSupplier = (($supplierName !== '' && $supplierSurname !== '') || $supplierCompanyName !== '')
             && $validVat($supplierVat) && preg_match('/^[A-Z0-9]{16}$/', $supplierTaxCode) === 1
-            && $supplierAddress !== '' && $supplierCity !== '' && $validProvince($supplierProvince)
-            && $supplierPostalCode !== ''
+            && $validSupplierSeat
             && ($supplierCompanyName === '' || ($supplierCompanyLength !== false && $supplierCompanyLength <= 255));
         $descriptionLength = preg_match_all('/./us', $description);
         $noteLength = preg_match_all('/./us', $form['note']);
         $validAmounts = $amount !== false && $amount > 0 && $amount <= 99999999.99;
-        $validOptions = in_array($form['addebita_bollo'], ['0', '1'], true)
-            && in_array($form['applica_rivalsa'], ['0', '1'], true);
+        $validRivalsa = in_array($form['applica_rivalsa'], ['0', '1'], true);
         $validRegime = in_array($form['regime_fiscale'], ['RF19', 'RF01'], true);
 
         if (!in_array($type, ['privato', 'azienda'], true)
@@ -169,7 +179,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             || !$validDate($paymentDate, $paymentDateErrors, $form['data_pagamento'])
             || !$validDate($serviceDate, $serviceDateErrors, $form['data_prestazione'])
             || $description === '' || $descriptionLength === false || $descriptionLength > 255
-            || $noteLength === false || $noteLength > 2000 || !$validAmounts || !$validOptions
+            || $noteLength === false || $noteLength > 2000 || !$validAmounts || !$validRivalsa
         ) {
             $message = 'Controlla i dati obbligatori, i dati fiscali, le date e gli importi.';
         } else {
@@ -179,21 +189,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $rivalAmount = $form['applica_rivalsa'] === '1' ? round($baseAmount * 0.04, 2) : 0.0;
             $taxableAmount = round($baseAmount + $rivalAmount, 2);
             $vatAmount = round($taxableAmount * $vatPercent / 100, 2);
-            $virtualStamp = $regime === 'RF19' && $taxableAmount + $vatAmount > 77.47;
-            $stampAmount = $virtualStamp ? 2.0 : 0.0;
-            $chargedStamp = $virtualStamp && $form['addebita_bollo'] === '1';
-            $total = round($taxableAmount + $vatAmount + ($chargedStamp ? $stampAmount : 0), 2);
+            $stampAmount = $regime === 'RF19' ? feVirtualStampAmount($taxableAmount) : 0.0;
+            $total = round($taxableAmount + $vatAmount, 2);
 
             if ($total > 99999999.99) {
                 $message = 'Il totale supera il limite consentito per una fattura.';
             } else {
                 $boilerplate = $regime === 'RF19'
-                    ? 'Operazione effettuata ai sensi dell’articolo 1, commi da 54 a 89, della Legge n. 190 del 2014 così come modificato dalla Legge n. 208 del 2015 e dalla Legge n. 145 del 2018. Prestazione non soggetta a ritenuta d’acconto ai sensi del comma 67 della citata Legge n. 190 del 2014.'
+                    ? invoiceForfettarioNotices($paymentDate->format('Y-m-d'))['draft']
                     : '';
                 $invoiceNotes = trim(implode("\n\n", array_filter([
                     'Inserita manualmente da area admin.',
                     $regime === 'RF19' ? 'Regime fiscale RF19; operazione non soggetta IVA, natura N2.2.' : 'Regime fiscale RF01.',
-                    $virtualStamp ? 'Imposta di bollo virtuale: € 2,00' . ($chargedStamp ? ', addebitata al cliente.' : ', a carico del professionista.') : '',
+                    $stampAmount > 0 ? 'Imposta di bollo virtuale: € 2,00, compresa nel prezzo della prestazione.' : '',
                     $boilerplate,
                     $form['note'],
                 ])));
@@ -257,7 +265,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                          VALUES
                          (:numero, :serie, :data_emissione, :id_cliente, :id_studio, :id_professionista,
                           :tipo_documento, :data_prestazione, :natura_iva, :importo_rivalsa,
-                          :bollo_virtuale, :bollo_addebitato, :importo_bollo,
+                          :bollo_virtuale, 0, :importo_bollo,
                           :netto, :iva, :totale, "bozza", :note, NOW())'
                     );
                     $insertInvoice->execute([
@@ -271,9 +279,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         ':data_prestazione' => $serviceDate->format('Y-m-d'),
                         ':natura_iva' => $regime === 'RF19' ? 'N2.2' : null,
                         ':importo_rivalsa' => number_format($rivalAmount, 2, '.', ''),
-                        ':bollo_virtuale' => $virtualStamp ? 1 : 0,
-                        ':bollo_addebitato' => $chargedStamp ? 1 : 0,
-                        ':importo_bollo' => number_format($stampAmount, 2, '.', ''),
+                        ':bollo_virtuale' => $stampAmount > 0 ? 1 : 0,
+                        ':importo_bollo' => feMoney($stampAmount),
                         ':netto' => number_format($taxableAmount, 2, '.', ''),
                         ':iva' => number_format($vatAmount, 2, '.', ''),
                         ':totale' => number_format($total, 2, '.', ''),
@@ -407,9 +414,9 @@ $vatPreview = $form['regime_fiscale'] === 'RF01' ? 22 : 0;
                   ['fornitore_ragione_sociale', 'Ragione sociale (facoltativa)', false, 255],
                   ['fornitore_partita_iva', 'Partita IVA', true, 11],
                   ['fornitore_codice_fiscale', 'Codice fiscale', true, 16],
-                  ['fornitore_indirizzo', 'Indirizzo sede legale', true, 255],
-                  ['fornitore_cap', 'CAP', true, 10],
-                  ['fornitore_citta', 'Comune', true, 100],
+                  ['fornitore_indirizzo', 'Indirizzo sede legale', true, 60],
+                  ['fornitore_cap', 'CAP', true, 5],
+                  ['fornitore_citta', 'Comune', true, 60],
                   ['fornitore_provincia', 'Provincia (sigla)', true, 2],
               ];
               foreach ($supplierFields as [$fieldName, $label, $required, $maxlength]):
@@ -538,11 +545,7 @@ $vatPreview = $form['regime_fiscale'] === 'RF01' ? 22 : 0;
               </label>
             </div>
             <div class="field" id="bollo-field" <?= $form['regime_fiscale'] === 'RF01' ? 'hidden' : '' ?>>
-              <label class="check" for="addebita_bollo">
-                <input id="addebita_bollo" name="addebita_bollo" type="checkbox" value="1" <?= $form['addebita_bollo'] === '1' ? 'checked' : '' ?> />
-                <span>Addebita al cliente il bollo virtuale di € 2,00 se dovuto. Se non selezionato, resta a carico del professionista.</span>
-              </label>
-              <p class="muted">Il bollo virtuale viene previsto automaticamente per il forfettario quando l’importo supera € 77,47.</p>
+              <p class="muted">Oltre € 77,47 il bollo virtuale di € 2,00 è compreso nel prezzo della prestazione, senza supplementi.</p>
             </div>
             <div class="field full">
               <label for="note">Note aggiuntive</label>
@@ -550,7 +553,7 @@ $vatPreview = $form['regime_fiscale'] === 'RF01' ? 22 : 0;
               <span class="muted">Per RF19 il sistema aggiunge automaticamente la dicitura normativa indicata.</span>
             </div>
           </div>
-          <p class="muted">Prezzo inserito come compenso al netto dell’eventuale rivalsa e del bollo. Il numero BOZZA non è la numerazione fiscale definitiva.</p>
+          <p class="muted">Il prezzo inserito è al netto dell’eventuale rivalsa. Il numero BOZZA non è la numerazione fiscale definitiva.</p>
         </section>
 
         <div class="actions">

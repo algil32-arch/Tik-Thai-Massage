@@ -1,8 +1,14 @@
-# Thai Tik Massage — Site Ver 21.0
+# Thai Tik Massage — Site Ver 22.0
 
 Sito statico multipagina per Thai Tik Massage, con backend PHP/MySQL predisposto per l'hosting Aruba.
 
-Note del rilascio corrente: [Site Ver 21.0](RELEASE_NOTES_V21.md).
+Note del rilascio corrente: [Site Ver 22.0](RELEASE_NOTES_V22.md).
+
+La versione 22.0 aggiorna le fatture forfettarie: il bollo virtuale dovuto
+rimane compreso nel prezzo, le diciture fiscali cambiano dal 1° gennaio 2027
+e l'export XML usa i dati di trasmissione di Aruba. Non richiede nuove
+migrazioni del database, ma la sede fiscale deve essere compilata nel
+gestionale del sito. Consultare le [note di rilascio](RELEASE_NOTES_V22.md).
 
 La versione 21.0 introduce l'emissione manuale dei voucher, migliora
 prenotazione, annullamento e comunicazioni e aggiorna la grafica del voucher.
