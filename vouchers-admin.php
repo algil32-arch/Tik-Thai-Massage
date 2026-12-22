@@ -228,7 +228,8 @@ try {
       <?php if ($voucher['status'] === 'paid' && $voucher['disabled_at'] === null): ?>
         <a href="voucher.php?action=pdf&amp;token=<?= voucherEscape($voucher['token']) ?>" rel="noreferrer">Scarica voucher PDF</a>
         <?php if ($voucher['source'] !== 'manual'): ?>
-        <details><summary>Dati acquirente per fatturazione manuale</summary><dl>
+        <p><a href="fattura-manuale.php?voucher_id=<?= (int)$voucher['id'] ?>">Compila fattura con i dati dell’acquirente</a></p>
+        <details><summary>Dati acquirente per fatturazione</summary><dl>
         <?php foreach (json_decode($voucher['customer_data'], true, 512, JSON_THROW_ON_ERROR) as $key => $value): ?>
           <dt><?= voucherEscape($key) ?></dt><dd><?= voucherEscape($value) ?></dd>
         <?php endforeach; ?>

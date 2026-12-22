@@ -26,6 +26,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['schedule_a
     $studioCheck = $pdo->prepare('SELECT id FROM studi WHERE id = :id AND attivo = 1');
     $studioCheck->execute([':id' => $selectedStudioId]);
 
+    $validTime = static fn(string $time): bool => preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $time) === 1;
+
     if (!$studioCheck->fetchColumn()) {
       $adminMessage = 'Seleziona uno studio attivo.';
     } elseif ($scheduleAction === 'add') {
@@ -33,7 +35,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['schedule_a
       $startTime = trim((string)($_POST['ora_inizio'] ?? ''));
       $endTime = trim((string)($_POST['ora_fine'] ?? ''));
       $slotInterval = BOOKING_DISPLAY_INTERVAL_MINUTES;
-      $validTime = static fn(string $time): bool => preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $time) === 1;
 
       if (!isset($weekdays[$weekday]) || !$validTime($startTime) || !$validTime($endTime) || $startTime >= $endTime) {
         $adminMessage = 'Controlla il giorno e gli orari della fascia.';
@@ -76,6 +77,50 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['schedule_a
       googleCalendarSyncAfterAdminChange($pdo);
       header('Location: booking-admin.php?studio_id=' . $selectedStudioId . '&notice=deleted#agenda');
       exit;
+    } elseif ($scheduleAction === 'add_date') {
+      $day = trim((string)($_POST['data_giorno'] ?? ''));
+      $dayObject = DateTimeImmutable::createFromFormat('!Y-m-d', $day);
+      $startTime = trim((string)($_POST['ora_inizio'] ?? ''));
+      $endTime = trim((string)($_POST['ora_fine'] ?? ''));
+
+      if (!$dayObject || $dayObject->format('Y-m-d') !== $day || !$validTime($startTime) || !$validTime($endTime) || $startTime >= $endTime) {
+        $adminMessage = 'Controlla la data e gli orari della giornata.';
+      } elseif ($day < (new DateTimeImmutable('today'))->format('Y-m-d')) {
+        $adminMessage = 'Non è possibile aggiungere una giornata passata.';
+      } else {
+        $overlapping = false;
+        foreach (studioSchedulesForDate($pdo, $selectedStudioId, $day) as $existing) {
+          if (substr((string)$existing['ora_inizio'], 0, 5) < $endTime && substr((string)$existing['ora_fine'], 0, 5) > $startTime) {
+            $overlapping = true;
+            break;
+          }
+        }
+
+        if ($overlapping) {
+          $adminMessage = 'Questa fascia si sovrappone a un orario già previsto per quel giorno (turno settimanale o giornata singola).';
+        } else {
+          $insert = $pdo->prepare(
+            'INSERT INTO orari_studio_date (id_studio, data_giorno, ora_inizio, ora_fine)
+             VALUES (:studio, :day, :start_time, :end_time)'
+          );
+          $insert->execute([
+            ':studio' => $selectedStudioId,
+            ':day' => $day,
+            ':start_time' => $startTime,
+            ':end_time' => $endTime,
+          ]);
+          googleCalendarSyncAfterAdminChange($pdo);
+          header('Location: booking-admin.php?studio_id=' . $selectedStudioId . '&notice=date_added#agenda-date');
+          exit;
+        }
+      }
+    } elseif ($scheduleAction === 'delete_date') {
+      $dateScheduleId = (int)($_POST['date_schedule_id'] ?? 0);
+      $delete = $pdo->prepare('DELETE FROM orari_studio_date WHERE id = :id AND id_studio = :studio');
+      $delete->execute([':id' => $dateScheduleId, ':studio' => $selectedStudioId]);
+      googleCalendarSyncAfterAdminChange($pdo);
+      header('Location: booking-admin.php?studio_id=' . $selectedStudioId . '&notice=date_deleted#agenda-date');
+      exit;
     }
   }
 }
@@ -99,8 +144,29 @@ try {
   $scheduleTableReady = false;
 }
 
+$dateScheduleRows = [];
+$dateScheduleTableReady = true;
+try {
+  $dateScheduleStmt = $pdo->prepare(
+    'SELECT id, data_giorno, ora_inizio, ora_fine
+     FROM orari_studio_date
+     WHERE id_studio = :studio AND attivo = 1 AND data_giorno >= CURDATE()
+     ORDER BY data_giorno, ora_inizio'
+  );
+  $dateScheduleStmt->execute([':studio' => $selectedStudioId]);
+  $dateScheduleRows = $dateScheduleStmt->fetchAll();
+} catch (PDOException $e) {
+  $dateScheduleTableReady = false;
+}
+
+$notices = [
+  'added' => 'Fascia oraria aggiunta.',
+  'deleted' => 'Fascia oraria rimossa.',
+  'date_added' => 'Giornata singola aggiunta.',
+  'date_deleted' => 'Giornata singola rimossa.',
+];
 if (isset($_GET['notice'])) {
-  $adminMessage = $_GET['notice'] === 'added' ? 'Fascia oraria aggiunta.' : 'Fascia oraria rimossa.';
+  $adminMessage = $notices[(string)$_GET['notice']] ?? '';
 }
 if (isset($_SESSION['calendar_sync_notice'])) {
   $adminMessage .= ' ' . (string)$_SESSION['calendar_sync_notice'];
@@ -137,6 +203,7 @@ $appointments = $stmt->fetchAll();
       .admin-links a, .admin-links button { padding: 10px 14px; border: 0; background: #2a201d; color: #fff; font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
       .schedule-panel { margin: 24px 0 34px; padding: 22px; border: 1px solid #ddd; background: #fff; }
       .schedule-panel h2 { margin: 0 0 8px; }
+      .schedule-panel h3 { margin: 30px 0 8px; padding-top: 20px; border-top: 1px solid #eee; }
       .schedule-panel p { color: #716862; }
       .schedule-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; align-items: end; margin: 18px 0; }
       .schedule-form label { display: grid; gap: 6px; font-size: 13px; font-weight: 700; }
@@ -160,7 +227,7 @@ $appointments = $stmt->fetchAll();
 
     <section class="schedule-panel" id="agenda" aria-labelledby="agenda-title">
       <h2 id="agenda-title">Disponibilità settimanale</h2>
-      <p>Configura i giorni di presenza e le fasce orarie di ciascuno studio. Gli appuntamenti vengono proposti ogni 15 minuti, se compatibili con durata e disponibilità.</p>
+      <p>Configura i turni fissi settimanali e, più sotto, le giornate singole di calendario di ciascuno studio. Gli appuntamenti vengono proposti ogni 15 minuti, se compatibili con durata e disponibilità.</p>
       <p>Tra gli appuntamenti sono necessari almeno 15 minuti di pausa, senza spostare gli appuntamenti esistenti.</p>
       <?php if ($adminMessage !== ''): ?>
         <p class="notice" role="status"><?= htmlspecialchars($adminMessage, ENT_QUOTES, 'UTF-8') ?></p>
@@ -201,7 +268,7 @@ $appointments = $stmt->fetchAll();
           <button type="submit">Aggiungi fascia</button>
         </form>
         <?php if (empty($scheduleRows)): ?>
-          <div class="empty">Nessuna disponibilità configurata per questo studio. Finché non aggiungi una fascia, il sito non mostrerà orari prenotabili.</div>
+          <div class="empty">Nessun turno settimanale configurato per questo studio. Senza turni settimanali né giornate singole, il sito non mostrerà orari prenotabili.</div>
         <?php else: ?>
           <table class="schedule-list">
             <thead><tr><th>Giorno</th><th>Presenza</th><th>Griglia clienti</th><th>Azioni</th></tr></thead>
@@ -225,6 +292,54 @@ $appointments = $stmt->fetchAll();
             </tbody>
           </table>
         <?php endif; ?>
+
+          <h3 id="agenda-date">Giornate singole di calendario</h3>
+          <p>Aggiungi presenze in date specifiche, in aggiunta ai turni settimanali fissi (ad esempio un sabato straordinario).</p>
+          <?php if (!$dateScheduleTableReady): ?>
+            <div class="empty">Manca la tabella delle giornate singole. Importa di nuovo <strong>backend-aruba-agenda.sql</strong> in phpMyAdmin e ricarica questa pagina.</div>
+          <?php else: ?>
+            <form method="post" class="schedule-form">
+              <input type="hidden" name="csrf_token" value="<?= htmlspecialchars((string)$_SESSION['admin_csrf'], ENT_QUOTES, 'UTF-8') ?>" />
+              <input type="hidden" name="studio_id" value="<?= $selectedStudioId ?>" />
+              <input type="hidden" name="schedule_action" value="add_date" />
+              <label for="single-date">Data
+                <input id="single-date" name="data_giorno" type="date" min="<?= htmlspecialchars((new DateTimeImmutable('today'))->format('Y-m-d'), ENT_QUOTES, 'UTF-8') ?>" required />
+              </label>
+              <label for="single-start-time">Dalle
+                <input id="single-start-time" name="ora_inizio" type="time" required />
+              </label>
+              <label for="single-end-time">Alle
+                <input id="single-end-time" name="ora_fine" type="time" required />
+              </label>
+              <button type="submit">Aggiungi giornata</button>
+            </form>
+            <?php if (empty($dateScheduleRows)): ?>
+              <div class="empty">Nessuna giornata singola futura configurata per questo studio.</div>
+            <?php else: ?>
+              <table class="schedule-list">
+                <thead><tr><th>Data</th><th>Presenza</th><th>Griglia clienti</th><th>Azioni</th></tr></thead>
+                <tbody>
+                  <?php foreach ($dateScheduleRows as $dateSchedule): ?>
+                    <?php $dateLabel = DateTimeImmutable::createFromFormat('!Y-m-d', (string)$dateSchedule['data_giorno']); ?>
+                    <tr>
+                      <td><?= htmlspecialchars($dateLabel ? ($weekdays[(int)$dateLabel->format('N')] . ' ' . $dateLabel->format('d/m/Y')) : (string)$dateSchedule['data_giorno'], ENT_QUOTES, 'UTF-8') ?></td>
+                      <td><?= htmlspecialchars(substr((string)$dateSchedule['ora_inizio'], 0, 5) . '–' . substr((string)$dateSchedule['ora_fine'], 0, 5), ENT_QUOTES, 'UTF-8') ?></td>
+                      <td><?= BOOKING_DISPLAY_INTERVAL_MINUTES ?> min</td>
+                      <td>
+                        <form method="post" class="inline-form">
+                          <input type="hidden" name="csrf_token" value="<?= htmlspecialchars((string)$_SESSION['admin_csrf'], ENT_QUOTES, 'UTF-8') ?>" />
+                          <input type="hidden" name="studio_id" value="<?= $selectedStudioId ?>" />
+                          <input type="hidden" name="date_schedule_id" value="<?= (int)$dateSchedule['id'] ?>" />
+                          <input type="hidden" name="schedule_action" value="delete_date" />
+                          <button type="submit">Rimuovi</button>
+                        </form>
+                      </td>
+                    </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            <?php endif; ?>
+          <?php endif; ?>
       <?php endif; ?>
     </section>
 

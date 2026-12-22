@@ -95,9 +95,9 @@ function createInvoiceFromAppointment(int $appointmentId): array
         mkdir($baseDir, 0777, true);
     }
 
-    $pdfPath = $baseDir . '/pdf/' . $number . '.pdf';
-    $xmlPath = $baseDir . '/xml/' . $number . '.xml';
-    $copiedPath = $baseDir . '/copie/' . $number . '_copia_di_cortesia.pdf';
+    $pdfPath = $baseDir . '/pdf/' . invoiceFileStem($number) . '.pdf';
+    $xmlPath = $baseDir . '/xml/' . invoiceFileStem($number) . '.xml';
+    $copiedPath = $baseDir . '/copie/' . invoiceFileStem($number) . '_copia_di_cortesia.pdf';
 
     if (!is_dir($baseDir . '/pdf')) mkdir($baseDir . '/pdf', 0777, true);
     if (!is_dir($baseDir . '/xml')) mkdir($baseDir . '/xml', 0777, true);

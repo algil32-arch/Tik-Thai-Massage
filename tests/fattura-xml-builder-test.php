@@ -15,6 +15,11 @@ assertInvoiceXml(feSupplierTaxCode(['fornitore_cf' => 'SRBNTP85C69Z241F']) === '
 assertInvoiceXml(feSupplierTaxCode([]) === 'SRBNTP85C69Z241F', 'Il codice fiscale predefinito del professionista non viene usato quando manca.');
 assertInvoiceXml(feSupplierEmail([]) === 'info@thaitikmassage.it', 'L’email predefinita del professionista non viene usata quando manca.');
 
+assertInvoiceXml(feInvoicePaymentMode(['note' => 'Voucher [voucher:3]']) === 'MP08', 'Il voucher pagato online non usa MP08 (carta).');
+assertInvoiceXml(feInvoicePaymentMode(['note' => 'RF19 [appuntamento:9]']) === 'MP08', 'L’appuntamento pagato online non usa MP08 (carta).');
+assertInvoiceXml(feInvoicePaymentMode(['note' => 'Fattura manuale']) === 'MP05', 'Senza riferimento online la modalità predefinita non è MP05.');
+assertInvoiceXml(feInvoicePaymentMode(['modalita_pagamento' => 'mp01', 'note' => '[voucher:3]']) === 'MP01', 'La modalità esplicita non ha la precedenza.');
+
 $supplierSeat = [
     'fornitore_indirizzo' => 'Via Roma 10',
     'fornitore_cap' => '00185',

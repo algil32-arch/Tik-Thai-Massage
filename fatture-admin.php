@@ -2,6 +2,7 @@
 require_once __DIR__ . '/admin-auth.php';
 require_once __DIR__ . '/fattura-cortesia-renderer.php';
 require_once __DIR__ . '/fattura-numerazione.php';
+require_once __DIR__ . '/fattura-emissione.php';
 
 function renumberInvoice(PDO $pdo, int $invoiceId, string $newNumber): void
 {
@@ -39,8 +40,10 @@ function renumberInvoice(PDO $pdo, int $invoiceId, string $newNumber): void
   if ($newNumber === (string)$invoice['numero_fattura']) {
     return;
   }
-  if (substr($newNumber, 3, 4) !== substr((string)$invoice['data_emissione'], 0, 4)) {
-    throw new RuntimeException('L’anno del numero fattura deve coincidere con l’anno di emissione.');
+  try {
+    $newNumber = normalizeChosenInvoiceNumber($newNumber, (string)$invoice['data_emissione']);
+  } catch (InvalidArgumentException $exception) {
+    throw new RuntimeException($exception->getMessage());
   }
 
   $duplicateStmt = $pdo->prepare('SELECT COUNT(*) FROM fatture WHERE numero_fattura = :number AND id <> :id');
@@ -87,9 +90,9 @@ function renumberInvoice(PDO $pdo, int $invoiceId, string $newNumber): void
   }
 
   ensureInvoiceDirectoriesForAdmin();
-  $pdfRelativePath = 'documents/fatture/pdf/' . $newNumber . '.pdf';
-  $copyRelativePath = 'documents/fatture/copie/' . $newNumber . '_copia_di_cortesia.pdf';
-  $newXmlRelativePath = 'documents/fatture/xml/' . $newNumber . '.xml';
+  $pdfRelativePath = 'documents/fatture/pdf/' . invoiceFileStem($newNumber) . '.pdf';
+  $copyRelativePath = 'documents/fatture/copie/' . invoiceFileStem($newNumber) . '_copia_di_cortesia.pdf';
+  $newXmlRelativePath = 'documents/fatture/xml/' . invoiceFileStem($newNumber) . '.xml';
   $invoicePdf = renderInvoiceCourtesyPdf($newNumber, $invoiceData);
   $courtesyPdf = renderInvoiceCourtesyPdf($newNumber, $invoiceData, true);
   $xmlContents = $xml->saveXML();
@@ -171,12 +174,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '')
   }
   $invoiceId = filter_var($_POST['invoice_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
   $newNumber = strtoupper(trim((string)($_POST['new_invoice_number'] ?? '')));
-  if ($invoiceId === false || preg_match('/^TS-\d{4}-\d{5}$/', $newNumber) !== 1) {
-    header('Location: fatture-admin.php?delete=error&msg=' . rawurlencode('Inserisci un numero nel formato TS-AAAA-NNNNN.'));
+  $parsedNumber = parseInvoiceNumber($newNumber);
+  if ($invoiceId === false || $parsedNumber === null) {
+    header('Location: fatture-admin.php?delete=error&msg=' . rawurlencode('Inserisci un numero nel formato progressivo/anno, ad esempio 1/2027.'));
     exit;
   }
   try {
-    $lockName = acquireInvoiceNumberLock($pdo, substr($newNumber, 3, 4) . '-01-01');
+    $lockName = acquireInvoiceNumberLock($pdo, $parsedNumber['year'] . '-01-01');
     try {
       $pdo->beginTransaction();
       renumberInvoice($pdo, (int)$invoiceId, $newNumber);
@@ -200,6 +204,42 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '')
       : 'Modifica numero fattura non completata.';
     if (!$exception instanceof RuntimeException || $exception instanceof PDOException) {
       error_log('Invoice renumbering failed: ' . $exception->getMessage());
+    }
+    header('Location: fatture-admin.php?delete=error&msg=' . rawurlencode($message));
+    exit;
+  }
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'emit_draft') {
+  if (!is_string($_POST['csrf_token'] ?? null) || !hash_equals($_SESSION['admin_csrf'], $_POST['csrf_token'])) {
+    http_response_code(400);
+    die('Sessione scaduta. Ricarica la pagina e riprova.');
+  }
+  $invoiceId = filter_var($_POST['invoice_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+  $chosenNumber = trim((string)($_POST['invoice_number'] ?? ''));
+  $issueDate = trim((string)($_POST['issue_date'] ?? ''));
+  if ($invoiceId === false || preg_match('/^\d{4}-\d{2}-\d{2}$/', $issueDate) !== 1) {
+    header('Location: fatture-admin.php?delete=error&msg=' . rawurlencode('Indica numero e data di emissione validi.'));
+    exit;
+  }
+  try {
+    $lockName = acquireInvoiceNumberLock($pdo, $issueDate);
+    try {
+      $pdo->beginTransaction();
+      $emittedNumber = emitDraftInvoice($pdo, (int)$invoiceId, $chosenNumber, $issueDate);
+      $pdo->commit();
+    } finally {
+      if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+      }
+      releaseInvoiceNumberLock($pdo, $lockName);
+    }
+    header('Location: fatture-admin.php?delete=ok&msg=' . rawurlencode('Fattura ' . $emittedNumber . ' emessa: generati XML FatturaPA, PDF originale e copia di cortesia.'));
+    exit;
+  } catch (Throwable $exception) {
+    $message = $exception instanceof InvoiceEmissionError ? $exception->getMessage() : 'Emissione della fattura non completata.';
+    if (!$exception instanceof InvoiceEmissionError) {
+      error_log('Draft invoice emission failed: ' . $exception->getMessage());
     }
     header('Location: fatture-admin.php?delete=error&msg=' . rawurlencode($message));
     exit;
@@ -338,6 +378,40 @@ $onlinePaidStmt = $pdo->query(
      LIMIT 20"
 );
 $onlinePaidRows = $onlinePaidStmt->fetchAll();
+
+$voucherInvoiceRows = [];
+$voucherInvoiceReady = true;
+try {
+    $voucherInvoiceRows = $pdo->query(
+        "SELECT gv.id, gv.voucher_code, gv.recipient_name, gv.service_name, gv.amount, gv.paid_at,
+                gv.customer_data, st.nome AS studio_nome,
+                (SELECT f.numero_fattura FROM fatture f
+                 WHERE f.note LIKE CONCAT('%[voucher:', gv.id, ']%') AND f.stato <> 'annullata'
+                 LIMIT 1) AS existing_invoice_number
+         FROM gift_vouchers gv
+         INNER JOIN studi st ON st.id = gv.id_studio
+         WHERE gv.status = 'paid' AND gv.source = 'online'
+         ORDER BY gv.paid_at DESC
+         LIMIT 30"
+    )->fetchAll();
+} catch (PDOException $e) {
+    $voucherInvoiceReady = false;
+}
+
+$suggestedNumbers = [];
+foreach ($invoices as $invoice) {
+  if (($invoice['stato'] ?? '') !== 'bozza') {
+    continue;
+  }
+  $draftYear = substr((string)$invoice['data_emissione'], 0, 4);
+  if (!isset($suggestedNumbers[$draftYear])) {
+    try {
+      $suggestedNumbers[$draftYear] = nextInvoiceNumber($pdo, $draftYear . '-01-01');
+    } catch (Throwable $exception) {
+      $suggestedNumbers[$draftYear] = '';
+    }
+  }
+}
 
 $docsByInvoice = [];
 foreach ($documents as $doc) {
@@ -579,6 +653,8 @@ $batchPath = trim((string)($_GET['batch'] ?? ''));
         font-weight: 700;
         text-transform: uppercase;
         cursor: pointer;
+        display: inline-block;
+        text-decoration: none;
       }
       .number-editor {
         display: grid;
@@ -750,6 +826,57 @@ $batchPath = trim((string)($_GET['batch'] ?? ''));
         <?php endif; ?>
       </section>
 
+
+      <section class="quick-panel" aria-labelledby="voucher-invoice-title">
+        <h2 id="voucher-invoice-title">Fatture da voucher regalo pagati online</h2>
+        <p class="path-hint">La fattura viene compilata automaticamente con i dati di fatturazione inseriti dall’acquirente al pagamento con carta. Controlla i dati e registra la bozza, poi usa «Emetti fattura» nell’elenco qui sotto per assegnare il numero definitivo e generare XML e PDF.</p>
+        <?php if (!$voucherInvoiceReady): ?>
+          <p class="path-hint">Registro voucher non disponibile: verifica le migrazioni voucher.</p>
+        <?php elseif (empty($voucherInvoiceRows)): ?>
+          <p class="path-hint">Nessun voucher regalo pagato online.</p>
+        <?php else: ?>
+          <table class="quick-list">
+            <thead>
+              <tr>
+                <th>Voucher</th>
+                <th>Acquirente</th>
+                <th>Servizio</th>
+                <th>Studio</th>
+                <th>Importo</th>
+                <th>Pagato il</th>
+                <th>Stato fattura</th>
+                <th>Azione</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($voucherInvoiceRows as $voucherRow): ?>
+                <?php $voucherBuyer = json_decode((string)$voucherRow['customer_data'], true) ?: []; ?>
+                <tr>
+                  <td><?= htmlspecialchars((string)$voucherRow['voucher_code']) ?></td>
+                  <td><?= htmlspecialchars((string)(($voucherBuyer['ragione_sociale'] ?? '') !== '' ? $voucherBuyer['ragione_sociale'] : ($voucherBuyer['name'] ?? ''))) ?></td>
+                  <td><?= htmlspecialchars((string)$voucherRow['service_name']) ?></td>
+                  <td><?= htmlspecialchars((string)$voucherRow['studio_nome']) ?></td>
+                  <td><?= htmlspecialchars(number_format((float)$voucherRow['amount'], 2, ',', '.')) ?> €</td>
+                  <td><?= htmlspecialchars(substr((string)$voucherRow['paid_at'], 0, 10)) ?></td>
+                  <td>
+                    <?php if (!empty($voucherRow['existing_invoice_number'])): ?>
+                      Già creata (<?= htmlspecialchars((string)$voucherRow['existing_invoice_number']) ?>)
+                    <?php else: ?>
+                      Da creare
+                    <?php endif; ?>
+                  </td>
+                  <td>
+                    <?php if (empty($voucherRow['existing_invoice_number'])): ?>
+                      <a class="mini-btn" href="fattura-manuale.php?voucher_id=<?= (int)$voucherRow['id'] ?>">Compila fattura</a>
+                    <?php endif; ?>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        <?php endif; ?>
+      </section>
+
       <div class="overview">
         <div class="chip">Totale fatture: <strong><?= (int)$totalInvoices ?></strong></div>
         <div class="chip">Emesse: <strong><?= (int)$emesse ?></strong></div>
@@ -835,7 +962,8 @@ $batchPath = trim((string)($_GET['batch'] ?? ''));
                         type="text"
                         name="new_invoice_number"
                         value="<?= htmlspecialchars((string)$invoice['numero_fattura']) ?>"
-                        pattern="TS-[0-9]{4}-[0-9]{5}"
+                        pattern="[1-9][0-9]{0,4}/[0-9]{4}|TS-[0-9]{4}-[0-9]{5}"
+                        title="Formato progressivo/anno, ad esempio 1/2027"
                         maxlength="13"
                         required
                         form="renumber-invoice-<?= (int)$invoice['id'] ?>"
@@ -846,6 +974,38 @@ $batchPath = trim((string)($_GET['batch'] ?? ''));
                         form="renumber-invoice-<?= (int)$invoice['id'] ?>"
                         onclick="return confirm('Aggiornare la numerazione e rigenerare PDF originale, copia di cortesia e XML?');"
                       >Aggiorna numero</button>
+                    </div>
+                  <?php elseif (($invoice['stato'] ?? '') === 'bozza'): ?>
+                    <?php $draftYear = substr((string)$invoice['data_emissione'], 0, 4); ?>
+                    <div class="number-editor">
+                      <label for="emit-number-<?= (int)$invoice['id'] ?>">Numero da assegnare</label>
+                      <input
+                        id="emit-number-<?= (int)$invoice['id'] ?>"
+                        type="text"
+                        name="invoice_number"
+                        value="<?= htmlspecialchars($suggestedNumbers[$draftYear] ?? '') ?>"
+                        pattern="[1-9][0-9]{0,4}/[0-9]{4}"
+                        title="Formato progressivo/anno, ad esempio 1/2027"
+                        maxlength="10"
+                        required
+                        form="emit-invoice-<?= (int)$invoice['id'] ?>"
+                      />
+                      <label for="emit-date-<?= (int)$invoice['id'] ?>">Data emissione</label>
+                      <input
+                        id="emit-date-<?= (int)$invoice['id'] ?>"
+                        type="date"
+                        name="issue_date"
+                        value="<?= htmlspecialchars((string)$invoice['data_emissione']) ?>"
+                        max="<?= htmlspecialchars(date('Y-m-d')) ?>"
+                        required
+                        form="emit-invoice-<?= (int)$invoice['id'] ?>"
+                      />
+                      <button
+                        class="mini-btn"
+                        type="submit"
+                        form="emit-invoice-<?= (int)$invoice['id'] ?>"
+                        onclick="return confirm('Emettere la fattura con il numero indicato? Verranno generati XML FatturaPA e PDF.');"
+                      >Emetti fattura</button>
                     </div>
                   <?php else: ?>
                     <span class="muted">Numerazione bloccata o XML non disponibile</span>
@@ -881,6 +1041,18 @@ $batchPath = trim((string)($_GET['batch'] ?? ''));
             <input type="hidden" name="action" value="renumber_invoice" />
             <input type="hidden" name="invoice_id" value="<?= (int)$invoice['id'] ?>" />
           </form>
+          <?php if (($invoice['stato'] ?? '') === 'bozza'): ?>
+            <form
+              id="emit-invoice-<?= (int)$invoice['id'] ?>"
+              method="post"
+              action="fatture-admin.php"
+              hidden
+            >
+              <input type="hidden" name="csrf_token" value="<?= htmlspecialchars((string)$_SESSION['admin_csrf']) ?>" />
+              <input type="hidden" name="action" value="emit_draft" />
+              <input type="hidden" name="invoice_id" value="<?= (int)$invoice['id'] ?>" />
+            </form>
+          <?php endif; ?>
           <form
             id="delete-invoice-<?= (int)$invoice['id'] ?>"
             method="post"

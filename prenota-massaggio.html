@@ -844,8 +844,8 @@
         isLocalPreview = true;
         const previewHours = [2, 3, 4, 5, 6, 7].map(weekday => ({ weekday }));
         studios = [
-          { id: 9001, name: 'Studio Prati', hours: previewHours },
-          { id: 9002, name: 'APS Studio Montesacro', hours: previewHours }
+          { id: 9001, name: 'Studio Prati', hours: previewHours, dates: [] },
+          { id: 9002, name: 'APS Studio Montesacro', hours: previewHours, dates: [] }
         ];
         services = [
           { id: 9101, id_studio: 9001, name: 'Massaggio Thai tradizionale', price: 60, duration: '60 min', durationMinutes: 60 },
@@ -907,11 +907,13 @@
           if (!data.success || !hoursData.success || !Array.isArray(hoursData.studios)) {
             throw new Error('Booking catalog response invalid');
           }
-          const hoursByStudio = new Map(hoursData.studios.map(studio => [Number(studio.id), studio.hours]));
+          const hoursByStudio = new Map(hoursData.studios.map(studio => [Number(studio.id), studio]));
           studios = (data.studios || []).map(studio => {
-            const hours = hoursByStudio.get(Number(studio.id));
+            const hoursStudio = hoursByStudio.get(Number(studio.id));
+            const hours = hoursStudio?.hours;
             if (!Array.isArray(hours)) throw new Error(`Opening days missing for studio ${studio.id}`);
-            return { ...studio, id: Number(studio.id), name: studio.nome, hours };
+            const dates = Array.isArray(hoursStudio.dates) ? hoursStudio.dates : [];
+            return { ...studio, id: Number(studio.id), name: studio.nome, hours, dates };
           });
           services = (data.services || []).map(service => ({
             ...service,
@@ -1064,19 +1066,20 @@
         const root = document.getElementById('dateRow');
         const dateList = [];
         const start = new Date();
-        const workingWeekdays = new Set(
-          (getStudioById(selected.studioId)?.hours || []).map(({ weekday }) => Number(weekday))
-        );
+        const studio = getStudioById(selected.studioId);
+        const workingWeekdays = new Set((studio?.hours || []).map(({ weekday }) => Number(weekday)));
+        const singleDates = new Set((studio?.dates || []).map(({ date }) => String(date)));
 
         for (let i = 0; i <= 30; i++) {
           const date = new Date(start);
           date.setDate(start.getDate() + i);
           const weekday = date.getDay() || 7;
-          if (!workingWeekdays.has(weekday)) continue;
           const year = date.getFullYear();
           const month = String(date.getMonth() + 1).padStart(2, '0');
           const dayOfMonth = String(date.getDate()).padStart(2, '0');
-          dateList.push(`${year}-${month}-${dayOfMonth}`);
+          const isoDate = `${year}-${month}-${dayOfMonth}`;
+          if (!workingWeekdays.has(weekday) && !singleDates.has(isoDate)) continue;
+          dateList.push(isoDate);
         }
 
         if (!dateList.length) {

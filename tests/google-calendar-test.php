@@ -364,7 +364,7 @@ try {
     googleCalendarSyncAfterAdminChange(new CalendarPDO([calendarStep('GET_LOCK', 0)]));
     calendarCheck(str_contains($_SESSION['calendar_sync_notice'], 'non riuscita'), 'Admin sync error hidden');
 
-    foreach (['booking-admin.php' => 2, 'booking-admin-advanced.php' => 3] as $file => $expected) {
+    foreach (['booking-admin.php' => 4, 'booking-admin-advanced.php' => 3] as $file => $expected) {
         calendarCheck(substr_count(file_get_contents($root . '/' . $file), 'googleCalendarSyncAfterAdminChange($pdo)') === $expected, 'Admin mutation hook missing: ' . $file);
     }
 

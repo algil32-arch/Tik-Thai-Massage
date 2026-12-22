@@ -113,6 +113,32 @@ function feArubaUploadFilename(int $invoiceId): string
     return 'IT' . FE_ARUBA_TRANSMITTER_ID . '_' . feProgressivoInvio($invoiceId) . '.xml';
 }
 
+/**
+ * Codice ModalitaPagamento: quello esplicito (MPxx) se presente, altrimenti
+ * MP08 (carta) per voucher e appuntamenti pagati online, MP05 (bonifico) per il resto.
+ */
+function feInvoicePaymentMode(array $payload): string
+{
+    $mode = strtoupper(trim((string)($payload['modalita_pagamento'] ?? '')));
+    if (preg_match('/^MP(0[1-9]|1\d|2[0-3])$/', $mode) === 1) {
+        return $mode;
+    }
+    $note = (string)($payload['note'] ?? '');
+    if (str_contains($note, '[voucher:') || str_contains($note, '[appuntamento:')) {
+        return 'MP08';
+    }
+    return 'MP05';
+}
+
+function feInvoicePaymentLabel(string $mode): string
+{
+    return match ($mode) {
+        'MP08' => 'Carta di pagamento online (MP08)',
+        'MP05' => 'Bonifico (MP05)',
+        default => $mode,
+    };
+}
+
 function buildFatturaElettronicaXml(array $payload): string
 {
     $supplierVat = feSupplierVat($payload);
@@ -343,7 +369,7 @@ function buildFatturaElettronicaXml(array $payload): string
     feText($doc, $datiPagamento, 'CondizioniPagamento', (string)($payload['condizioni_pagamento'] ?? 'TP02'));
     $dettaglioPagamento = $doc->createElement('DettaglioPagamento');
     $datiPagamento->appendChild($dettaglioPagamento);
-    feText($doc, $dettaglioPagamento, 'ModalitaPagamento', (string)($payload['modalita_pagamento'] ?? 'MP05'));
+    feText($doc, $dettaglioPagamento, 'ModalitaPagamento', feInvoicePaymentMode($payload));
     feText($doc, $dettaglioPagamento, 'ImportoPagamento', feMoney($total));
 
     return $doc->saveXML() ?: '';

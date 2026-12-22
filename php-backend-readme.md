@@ -4,7 +4,7 @@ Il backend usa PHP con PDO e MySQL/MariaDB. L'agenda applica le fasce settimanal
 
 ## Installazione database
 1. Importa `backend-aruba-schema.sql` nel database.
-2. Importa `backend-aruba-agenda.sql` per creare la tabella delle fasce orarie.
+2. Importa `backend-aruba-agenda.sql` per creare le tabelle delle fasce orarie: `orari_studio` (turni settimanali fissi) e `orari_studio_date` (giornate singole di calendario, che si aggiungono ai turni settimanali). Lo script è reimportabile: sui database esistenti crea solo la tabella mancante.
 3. Importa `backend-aruba-seed.sql` per creare Nuttiporn Sriboust, le sedi Studio Prati e APS Studio Montesacro e i servizi attualmente pubblicati. Lo script evita di duplicare professionista, sedi e servizi se viene reimportato.
 4. Per nuovi studi creati successivamente, `backend-aruba-foot-massage.sql` aggiunge le formule Express e Completo.
 5. Sui database già creati con lo schema precedente, importa una sola volta `backend-aruba-prenotazioni-fiscali.sql` per aggiungere ragione sociale, PEC, codice destinatario e campi di pagamento.
@@ -87,24 +87,34 @@ solo per sedute non prenotate online. L'annullamento da
 transazione. Non prolunga la scadenza del voucher e non riattiva un voucher
 scaduto. Una richiesta annullata non puo' essere riconfermata; va riprenotata.
 La seduta coperta dal voucher risulta pagata e non genera una seconda fattura
-dal pulsante dell'agenda. Non viene
-generata automaticamente una fattura: verificare con il commercialista
-trattamento fiscale, documenti, condizioni di vendita/recesso e conservazione
-dei dati prima di attivare vendite reali.
+dal pulsante dell'agenda. Per i voucher pagati online con carta, il pulsante
+**Compila fattura** (in **Gestione fatture** e nel registro voucher) apre
+`fattura-manuale.php?voucher_id=N` gia' compilata con i dati di fatturazione
+inseriti dall'acquirente, sede, importo, date di pagamento e descrizione del
+voucher. La provincia viene proposta solo per i CAP `00xxx` (Roma); nome e
+cognome sono separati alla prima parola e vanno controllati. Il salvataggio crea
+la consueta bozza e la collega al voucher con il riferimento `[voucher:N]` nelle
+note, impedendo una seconda fattura finche' la prima non e' annullata. Il
+controllo viene ripetuto dentro la transazione di salvataggio bloccando la riga
+del voucher (`SELECT ... FOR UPDATE`), quindi anche due salvataggi simultanei
+dello stesso voucher producono una sola bozza (tabelle InnoDB). Non serve una
+migrazione SQL. Verificare con il commercialista trattamento fiscale,
+documenti, condizioni di vendita/recesso e conservazione dei dati.
 
 File da pubblicare: `prenota.html`, `prenota-massaggio.html`, `prenota-voucher.html`,
 `area-admin.php`, `area-admin.html`, `documenti-legali-premium.html`,
 `gift-voucher.js`, `gift-voucher.css`, `voucher.php`, `voucher-model.php`,
 `voucher-store.php`, `voucher-pdf.php`, `vouchers-admin.php`, `booking-voucher.php`,
 `php-booking-backend.php`, `booking-admin-advanced.php`, `booking-mailer.php`,
-`fatture-admin.php`, `fatture-export-lotto.php`.
+`fatture-admin.php`, `fatture-export-lotto.php`, `fattura-manuale.php`,
+`voucher-invoice.php`.
 Dipendenze gia'
 presenti: `app-config.php`, `admin-auth.php`, `sumup-client.php` e logo.
 Serve PHP con PDO MySQL, cURL e iconv, un database migrato e SumUp in EUR.
 
 Verifiche locali:
 `php tests/voucher-test.php`, `php tests/voucher-manual-test.php`,
-`php tests/booking-voucher-test.php` e
+`php tests/booking-voucher-test.php`, `php tests/voucher-invoice-test.php` e
 `node --test tests/gift-voucher.test.cjs tests/voucher-manual-admin.test.cjs tests/packages.test.cjs tests/booking-pages.test.cjs`.
 Prima delle vendite, collaudare su Aruba con credenziali SumUp di test: pagamento
 riuscito/fallito/scaduto, recupero dopo ricarica o abbandono, doppia verifica,
@@ -299,7 +309,7 @@ non sostituiscono il collaudo con HTTPS, Google e MySQL su Aruba.
 ## Inserimento manuale fatture
 Dall'area admin scegli **Fattura manuale** per registrare fornitore, cliente, pagamento e prestazione. Il profilo del professionista viene aggiornato con i dati fiscali inseriti. Le bozze supportano regime forfettario RF19 (IVA 0%, natura N2.2) e ordinario RF01 (IVA 22%), rivalsa INPS facoltativa al 4% e bollo virtuale di 2 euro per il forfettario quando l'importo soggetto a bollo supera 77,47 euro. Se dovuto, il bollo è compreso nel prezzo della prestazione e non aumenta il totale. Per i privati si registra il codice destinatario convenzionale `0000000`; per aziende è necessario codice destinatario o PEC. La data del documento in bozza coincide con quella di pagamento e la pagina mostra il termine indicativo di 12 giorni.
 
-Il sistema aggiunge la dicitura forfettaria alle note, salva TD01 e gli elementi fiscali distinti, ma il numero `BOZZA-...` non è una numerazione fiscale definitiva: non genera il file FatturaPA e non invia nulla allo SDI. Aliquote, diciture e modalità di applicazione vanno verificate con il commercialista prima di emettere le fatture; per l'invio resta necessaria l'integrazione FatturaPA e del canale Aruba/SDI.
+Il sistema aggiunge la dicitura forfettaria alle note, salva TD01 e gli elementi fiscali distinti; il numero `BOZZA-...` non è una numerazione fiscale definitiva. Dopo il controllo, in **Gestione fatture** il pulsante **Emetti fattura** propone il numero successivo (modificabile) e la data della bozza, poi genera XML FatturaPA, PDF originale e copia di cortesia e porta la fattura allo stato `emessa` (`fattura-emissione.php`). Nell'XML (anche nel lotto esportato) le fatture di voucher e appuntamenti pagati online usano la modalità di pagamento MP08 (carta), le altre MP05 (bonifico). Nulla viene inviato allo SDI automaticamente. Aliquote, diciture e modalità di applicazione vanno verificate con il commercialista prima di emettere le fatture; per l'invio resta necessaria l'integrazione FatturaPA e del canale Aruba/SDI.
 
 ## Export XML a lotti per upload manuale Aruba
 Se il piano Aruba non prevede API, usa la funzione di export manuale dalla pagina `fatture-admin.php`:
@@ -323,7 +333,7 @@ La stessa pagina include anche la sezione **Crea fattura da pagamento online**: 
 
 Il pulsante **Genera fattura** nell'admin appuntamenti usa lo stesso flusso di creazione e registrazione documenti di `fatture-admin.php`; accetta appuntamenti confermati non pagati con voucher e non modifica lo stato dell'appuntamento.
 
-Le fatture generate ricevono un progressivo annuale autonomo (`TS-AAAA-NNNNN`), assegnato sotto lock per evitare duplicati. In **Gestione fatture** si può cambiare il numero anche dopo il pagamento, purché la fattura non sia stata inviata allo SDI né annullata: il formato deve restare `TS-AAAA-NNNNN` e l'anno deve coincidere con la data di emissione. La modifica aggiorna anche PDF originale, copia di cortesia e XML; gli originali già presenti su disco non vengono cancellati.
+Le fatture generate ricevono un progressivo annuale nel formato `N/AAAA` (es. `1/2027`), assegnato sotto lock per evitare duplicati; il progressivo prosegue dopo eventuali numeri `TS-AAAA-NNNNN` già emessi nello stesso anno. I file su disco usano il trattino al posto della barra (`1-2027.pdf`, `1-2027.xml`). In **Gestione fatture** si può cambiare il numero anche dopo il pagamento, purché la fattura non sia stata inviata allo SDI né annullata: il formato deve essere `N/AAAA` (o il vecchio `TS-AAAA-NNNNN`) e l'anno deve coincidere con la data di emissione. Test: `php tests/fattura-numerazione-test.php` e `php tests/fattura-emissione-test.php`. La modifica aggiorna anche PDF originale, copia di cortesia e XML; gli originali già presenti su disco non vengono cancellati.
 
 Nelle aree admin è disponibile l'eliminazione definitiva singola di fatture e appuntamenti, con conferma e token CSRF. Non si possono eliminare fatture pagate o con pagamenti registrati, né appuntamenti pagati o collegati a pagamenti, richieste SumUp, voucher o fatture. Eliminando una fattura non pagata vengono rimossi anche righe e riferimenti ai documenti dal database; i file PDF/XML su disco restano. Per cancellare un appuntamento fatturato, eliminare prima la fattura se non è pagata.
 

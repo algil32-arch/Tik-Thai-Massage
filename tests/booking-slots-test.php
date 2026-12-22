@@ -121,4 +121,42 @@ if ($originalAppointments !== $appointments) {
 }
 $checks++;
 
+final class AgendaFakeStatement extends PDOStatement
+{
+    public array $params = [];
+    public function __construct(private array $rows) {}
+    public function execute(?array $params = null): bool { $this->params = $params ?? []; return true; }
+    public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array { return $this->rows; }
+}
+
+final class AgendaFakePdo extends PDO
+{
+    public array $statements = [];
+    public function __construct(private array $weekly, private ?array $dates) {}
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        if (str_contains($query, 'orari_studio_date')) {
+            if ($this->dates === null) {
+                throw new PDOException('Table orari_studio_date does not exist');
+            }
+            return $this->statements['dates'] = new AgendaFakeStatement($this->dates);
+        }
+        return $this->statements['weekly'] = new AgendaFakeStatement($this->weekly);
+    }
+}
+
+$weeklyRows = [['ora_inizio' => '15:00:00', 'ora_fine' => '19:00:00']];
+$singleDateRows = [['ora_inizio' => '09:00:00', 'ora_fine' => '12:00:00']];
+$agendaPdo = new AgendaFakePdo($weeklyRows, $singleDateRows);
+checkSlots('Single calendar day is merged with the weekly shift in time order',
+    array_merge($singleDateRows, $weeklyRows), studioSchedulesForDate($agendaPdo, 3, '2027-06-15'));
+checkSlots('Weekly shift is looked up by ISO weekday', [':studio' => 3, ':weekday' => 2],
+    $agendaPdo->statements['weekly']->params);
+checkSlots('Single calendar day is looked up by exact date', [':studio' => 3, ':date' => '2027-06-15'],
+    $agendaPdo->statements['dates']->params);
+checkSlots('Single calendar day alone opens a day without weekly shift', $singleDateRows,
+    studioSchedulesForDate(new AgendaFakePdo([], $singleDateRows), 3, '2027-06-19'));
+checkSlots('Missing single-day table keeps the weekly shift', $weeklyRows,
+    studioSchedulesForDate(new AgendaFakePdo($weeklyRows, null), 3, '2027-06-15'));
+
 echo $checks . " slot checks passed.\n";

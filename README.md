@@ -1,8 +1,15 @@
-# Thai Tik Massage — Site Ver 22.0
+# Thai Tik Massage — Site Ver 23.0
 
 Sito statico multipagina per Thai Tik Massage, con backend PHP/MySQL predisposto per l'hosting Aruba.
 
-Note del rilascio corrente: [Site Ver 22.0](RELEASE_NOTES_V22.md).
+Note del rilascio corrente: [Site Ver 23.0](RELEASE_NOTES_V23.md).
+
+La versione 23.0 aggiunge le giornate singole di calendario nell'agenda dei
+centri, la compilazione automatica delle fatture dei voucher pagati online,
+il pulsante **Emetti fattura** per le bozze con numerazione modificabile nel
+formato `N/AAAA` e la modalità di pagamento MP08 (carta) per i pagamenti
+online. Richiede di reimportare `backend-aruba-agenda.sql`. Consultare le
+[note di rilascio](RELEASE_NOTES_V23.md).
 
 La versione 22.0 aggiorna le fatture forfettarie: il bollo virtuale dovuto
 rimane compreso nel prezzo, le diciture fiscali cambiano dal 1° gennaio 2027

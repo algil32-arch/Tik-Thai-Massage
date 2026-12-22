@@ -94,6 +94,39 @@ function bookingAvailableSlots(
 }
 
 /**
+ * Fasce di presenza di uno studio in una data: turni settimanali fissi piu
+ * eventuali giornate singole di calendario. Se la tabella delle giornate
+ * singole non esiste ancora valgono solo i turni settimanali.
+ */
+function studioSchedulesForDate(PDO $pdo, int $studioId, string $date): array
+{
+    $weekday = (int)(new DateTimeImmutable($date))->format('N');
+    $weeklyStmt = $pdo->prepare(
+        'SELECT ora_inizio, ora_fine FROM orari_studio
+         WHERE id_studio = :studio AND giorno_settimana = :weekday AND attivo = 1'
+    );
+    $weeklyStmt->execute([':studio' => $studioId, ':weekday' => $weekday]);
+    $schedules = $weeklyStmt->fetchAll();
+
+    try {
+        $dateStmt = $pdo->prepare(
+            'SELECT ora_inizio, ora_fine FROM orari_studio_date
+             WHERE id_studio = :studio AND data_giorno = :date AND attivo = 1'
+        );
+        $dateStmt->execute([':studio' => $studioId, ':date' => $date]);
+        $schedules = array_merge($schedules, $dateStmt->fetchAll());
+    } catch (PDOException $e) {
+        // Migrazione delle giornate singole non ancora importata.
+    }
+
+    usort($schedules, static fn(array $left, array $right): int => strcmp(
+        (string)$left['ora_inizio'],
+        (string)$right['ora_inizio']
+    ));
+    return $schedules;
+}
+
+/**
  * Impegni importati da Google Calendar: valgono per tutte le sedi perche
  * la professionista e una sola. Se la tabella non esiste ancora (migrazione
  * non importata) la disponibilita resta quella calcolata dal solo database.

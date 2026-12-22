@@ -2,6 +2,7 @@
 require_once __DIR__ . '/admin-auth.php';
 require_once __DIR__ . '/fattura-xml-builder.php';
 require_once __DIR__ . '/fattura-normativa.php';
+require_once __DIR__ . '/voucher-invoice.php';
 
 try {
     $pdo = dbConnection();
@@ -75,8 +76,35 @@ $form = [
 ];
 $message = '';
 $messageType = 'error';
+$voucherId = (int)filter_var($_POST['voucher_id'] ?? $_GET['voucher_id'] ?? 0, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'default' => 0]]);
+$voucherSource = null;
+$voucherError = '';
+if ($voucherId > 0) {
+    try {
+        $voucherSource = voucherInvoiceSource($pdo, $voucherId);
+        $existingVoucherInvoice = voucherInvoiceExisting($pdo, $voucherId);
+        if ($voucherSource === null) {
+            $voucherError = 'Il voucher selezionato non risulta pagato online.';
+        } elseif ($existingVoucherInvoice !== null) {
+            $voucherError = 'Esiste già una fattura per questo voucher: ' . $existingVoucherInvoice . '.';
+        }
+    } catch (Throwable $e) {
+        error_log('Voucher invoice prefill failed: ' . $e->getMessage());
+        $voucherError = 'Impossibile leggere i dati del voucher. Verifica le migrazioni voucher.';
+    }
+    if ($voucherError !== '') {
+        $voucherSource = null;
+    }
+    if ($voucherSource !== null && ($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+        $form = array_merge($form, voucherInvoicePrefill($voucherSource));
+        $form = array_merge($form, $supplierProfiles[$form['studio_id']] ?? []);
+    }
+    $message = $voucherError;
+}
 
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $voucherError !== '') {
+    http_response_code(409);
+} elseif (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     foreach ($form as $key => $default) {
         $value = $_POST[$key] ?? $default;
         $form[$key] = is_string($value) || is_numeric($value) ? trim((string)$value) : '';
@@ -204,10 +232,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     $stampAmount > 0 ? 'Imposta di bollo virtuale: € 2,00, compresa nel prezzo della prestazione.' : '',
                     $boilerplate,
                     $form['note'],
+                    $voucherSource !== null ? voucherInvoiceReference($voucherId) : '',
                 ])));
 
                 try {
                     $pdo->beginTransaction();
+                    $voucherLockError = $voucherSource !== null
+                        ? voucherInvoiceLockForCreation($pdo, $voucherId)
+                        : null;
+                    if ($voucherLockError !== null) {
+                        throw new VoucherInvoiceConflict($voucherLockError);
+                    }
                     $updateSupplier = $pdo->prepare(
                         'UPDATE professionisti
                          SET nome = :nome, cognome = :cognome, ragione_sociale = :ragione_sociale,
@@ -321,6 +356,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
                     header('Location: fatture-admin.php?manuale=creata');
                     exit;
+                } catch (VoucherInvoiceConflict $e) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                    http_response_code(409);
+                    $message = $e->getMessage();
                 } catch (Throwable $e) {
                     if ($pdo->inTransaction()) {
                         $pdo->rollBack();
@@ -380,15 +421,21 @@ $vatPreview = $form['regime_fiscale'] === 'RF01' ? 22 : 0;
         <a class="button secondary" href="fatture-admin.php">Torna alle fatture</a>
       </div>
 
-      <p class="notice">Il salvataggio crea una bozza interna (TD01), non una fattura emessa. Non genera il file FatturaPA e non invia documenti allo SDI. Verifica i dati e il trattamento fiscale con il commercialista prima dell’emissione.</p>
+      <p class="notice">Il salvataggio crea una bozza interna (TD01), da controllare. Per emetterla usa «Emetti fattura» in Gestione fatture: assegna il numero definitivo (proposto il successivo, modificabile) e genera XML FatturaPA e PDF. Nessun documento viene inviato allo SDI automaticamente. Verifica i dati e il trattamento fiscale con il commercialista prima dell’emissione.</p>
       <?php if ($message !== ''): ?><p class="message <?= $messageType ?>" role="alert"><?= $escape($message) ?></p><?php endif; ?>
       <?php if (isset($_GET['manuale']) && $_GET['manuale'] === 'creata'): ?><p class="message success" role="status">Bozza registrata. La trovi nel registro fatture.</p><?php endif; ?>
+      <?php if ($voucherSource !== null): ?>
+        <p class="message success" role="status">Dati compilati automaticamente dal voucher regalo <?= $escape((string)$voucherSource['voucher_code']) ?> pagato online. Controlla i campi (in particolare nome/cognome e provincia) e registra la bozza.</p>
+      <?php endif; ?>
 
       <?php if (empty($studios)): ?>
         <p class="message error" role="alert">Non ci sono studi e professionisti attivi: configura i dati prima di inserire una bozza.</p>
       <?php else: ?>
       <form method="post" action="fattura-manuale.php">
         <input type="hidden" name="csrf_token" value="<?= $escape((string)$_SESSION['admin_csrf']) ?>" />
+        <?php if ($voucherSource !== null): ?>
+          <input type="hidden" name="voucher_id" value="<?= (int)$voucherId ?>" />
+        <?php endif; ?>
         <section class="panel" aria-labelledby="supplier-title">
           <h2 id="supplier-title">Dati del fornitore</h2>
           <div class="grid">
@@ -553,7 +600,7 @@ $vatPreview = $form['regime_fiscale'] === 'RF01' ? 22 : 0;
               <span class="muted">Per RF19 il sistema aggiunge automaticamente la dicitura normativa indicata.</span>
             </div>
           </div>
-          <p class="muted">Il prezzo inserito è al netto dell’eventuale rivalsa. Il numero BOZZA non è la numerazione fiscale definitiva.</p>
+          <p class="muted">Il prezzo inserito è al netto dell’eventuale rivalsa. Il numero BOZZA non è la numerazione fiscale definitiva: viene assegnata all’emissione.</p>
         </section>
 
         <div class="actions">

@@ -44,7 +44,7 @@ function calculateInvoiceTotals(float $price, float $vatPercent): array
 function generatePdfStub(string $invoiceNumber, string $clientName, string $serviceName, float $total, array $invoiceData = []): string
 {
     $base = __DIR__ . '/documents/fatture/pdf';
-    $file = $base . '/' . $invoiceNumber . '.pdf';
+    $file = $base . '/' . invoiceFileStem($invoiceNumber) . '.pdf';
     $invoiceData += ['cliente_nome' => $clientName, 'servizio_nome' => $serviceName, 'importo_totale' => $total];
     if (file_put_contents($file, renderInvoiceCourtesyPdf($invoiceNumber, $invoiceData)) === false) {
         throw new RuntimeException('Impossibile salvare il PDF della fattura.');
@@ -56,7 +56,7 @@ function generatePdfStub(string $invoiceNumber, string $clientName, string $serv
 function generateXmlFatturaPa(string $invoiceNumber, string $clientName, string $serviceName, float $price, float $vatPercent, float $total): string
 {
     $base = __DIR__ . '/documents/fatture/xml';
-    $file = $base . '/' . $invoiceNumber . '.xml';
+    $file = $base . '/' . invoiceFileStem($invoiceNumber) . '.xml';
 
     $xml = '<?xml version="1.0" encoding="UTF-8"?>';
     $xml .= "\n<ns:Invoice xmlns:ns=\"http://www.fatturapa.gov.it/sdi/fatturapa/v1.2\">";
@@ -80,7 +80,7 @@ function generateXmlFatturaPa(string $invoiceNumber, string $clientName, string 
 function createCopyOfCourtesy(string $invoiceNumber, string $clientName, array $invoiceData = []): string
 {
     $base = __DIR__ . '/documents/fatture/copie';
-    $file = $base . '/' . $invoiceNumber . '_copia_di_cortesia.pdf';
+    $file = $base . '/' . invoiceFileStem($invoiceNumber) . '_copia_di_cortesia.pdf';
     $invoiceData += ['cliente_nome' => $clientName];
     if (file_put_contents($file, renderInvoiceCourtesyPdf($invoiceNumber, $invoiceData, true)) === false) {
         throw new RuntimeException('Impossibile salvare la copia di cortesia.');

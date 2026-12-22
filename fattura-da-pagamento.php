@@ -33,7 +33,7 @@ function ensureInvoiceDirs(): void
 
 function createInvoicePdfStub(string $invoiceNumber, array $invoiceData): string
 {
-    $relativePath = 'documents/fatture/pdf/' . $invoiceNumber . '.pdf';
+    $relativePath = 'documents/fatture/pdf/' . invoiceFileStem($invoiceNumber) . '.pdf';
     $path = __DIR__ . '/' . $relativePath;
     $pdf = renderInvoiceCourtesyPdf($invoiceNumber, $invoiceData);
     if (file_put_contents($path, $pdf) === false) {
@@ -44,12 +44,13 @@ function createInvoicePdfStub(string $invoiceNumber, array $invoiceData): string
 
 function createInvoiceXmlStub(string $invoiceNumber, array $context, string $clientName, string $serviceName, float $price, float $vatPercent, float $total): string
 {
-    $relativePath = 'documents/fatture/xml/' . $invoiceNumber . '.xml';
+    $relativePath = 'documents/fatture/xml/' . invoiceFileStem($invoiceNumber) . '.xml';
     $path = __DIR__ . '/' . $relativePath;
 
     $xml = buildFatturaElettronicaXml(array_merge($context, [
         'numero_fattura' => $invoiceNumber,
         'tipo_documento' => 'TD01',
+        'modalita_pagamento' => 'MP08',
         'importo_totale' => $total,
         'natura_iva' => $vatPercent == 0.0 ? 'N2.2' : '',
         'line_descrizione' => $serviceName,
@@ -66,7 +67,7 @@ function createInvoiceXmlStub(string $invoiceNumber, array $context, string $cli
 
 function createCourtesyCopy(string $invoiceNumber, array $invoiceData): string
 {
-    $relativePath = 'documents/fatture/copie/' . $invoiceNumber . '_copia_di_cortesia.pdf';
+    $relativePath = 'documents/fatture/copie/' . invoiceFileStem($invoiceNumber) . '_copia_di_cortesia.pdf';
     $path = __DIR__ . '/' . $relativePath;
     $pdf = renderInvoiceCourtesyPdf($invoiceNumber, $invoiceData, true);
     if (file_put_contents($path, $pdf) === false) {
@@ -129,8 +130,8 @@ function refreshInvoiceDisplayPdfs(PDO $pdo, int $invoiceId): array
 
     ensureInvoiceDirs();
     $invoiceNumber = (string)$invoice['numero_fattura'];
-    $pdfPath = 'documents/fatture/pdf/' . $invoiceNumber . '.pdf';
-    $copyPath = 'documents/fatture/copie/' . $invoiceNumber . '_copia_di_cortesia.pdf';
+    $pdfPath = 'documents/fatture/pdf/' . invoiceFileStem($invoiceNumber) . '.pdf';
+    $copyPath = 'documents/fatture/copie/' . invoiceFileStem($invoiceNumber) . '_copia_di_cortesia.pdf';
     $invoicePdf = renderInvoiceCourtesyPdf($invoiceNumber, $invoiceData);
     $copyPdf = renderInvoiceCourtesyPdf($invoiceNumber, $invoiceData, true);
     if (file_put_contents(__DIR__ . '/' . $pdfPath, $invoicePdf) === false) {
@@ -337,7 +338,7 @@ function generateInvoiceFromAppointment(PDO $pdo, int $appointmentId, bool $requ
         'importo_totale' => $total,
         'data_emissione' => $invoiceDate,
         'data_scadenza' => date('Y-m-d', strtotime('+30 days')),
-        'modalita_pagamento' => 'Pagamento online (MP05)',
+        'modalita_pagamento' => feInvoicePaymentLabel('MP08'),
     ];
     $pdfPath = createInvoicePdfStub($invoiceNumber, $invoiceData);
     $xmlPath = createInvoiceXmlStub($invoiceNumber, [

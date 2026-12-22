@@ -61,8 +61,27 @@ if ($method === 'GET') {
             ];
         }
 
+        $datesByStudio = [];
+        try {
+            $dateRows = $pdo->query(
+                'SELECT id_studio, data_giorno, ora_inizio, ora_fine
+                 FROM orari_studio_date WHERE attivo = 1 AND data_giorno >= CURDATE()
+                 ORDER BY id_studio, data_giorno, ora_inizio'
+            )->fetchAll();
+            foreach ($dateRows as $dateRow) {
+                $datesByStudio[(int)$dateRow['id_studio']][] = [
+                    'date' => (string)$dateRow['data_giorno'],
+                    'start' => substr((string)$dateRow['ora_inizio'], 0, 5),
+                    'end' => substr((string)$dateRow['ora_fine'], 0, 5),
+                ];
+            }
+        } catch (PDOException $e) {
+            $datesByStudio = [];
+        }
+
         foreach ($studios as $studioIndex => $studio) {
             $studios[$studioIndex]['hours'] = $hoursByStudio[(int)$studio['id']] ?? [];
+            $studios[$studioIndex]['dates'] = $datesByStudio[(int)$studio['id']] ?? [];
         }
 
         apiResponse(200, ['success' => true, 'studios' => $studios]);
@@ -103,15 +122,7 @@ if ($method === 'GET') {
 
         expireSumUpPaymentIntents($pdo, $professionalId, $date);
 
-        $weekday = (int)$dateObject->format('N');
-        $scheduleStmt = $pdo->prepare(
-            'SELECT ora_inizio, ora_fine, intervallo_minuti
-             FROM orari_studio
-             WHERE id_studio = :studio AND giorno_settimana = :weekday AND attivo = 1
-             ORDER BY ora_inizio'
-           );
-        $scheduleStmt->execute([':studio' => $studioId, ':weekday' => $weekday]);
-        $scheduleRows = $scheduleStmt->fetchAll();
+        $scheduleRows = studioSchedulesForDate($pdo, $studioId, $date);
 
         $appointmentsStmt = $pdo->prepare(
             "SELECT ora_inizio, ora_fine FROM appuntamenti
@@ -258,15 +269,7 @@ if ($startDateTime <= new DateTimeImmutable('now')) {
     apiResponse(409, ['success' => false, 'message' => 'Non è possibile prenotare un orario passato.']);
 }
 
-$scheduleStmt = $pdo->prepare(
-    'SELECT ora_inizio, ora_fine, intervallo_minuti FROM orari_studio
-     WHERE id_studio = :studio AND giorno_settimana = :weekday AND attivo = 1'
-);
-$scheduleStmt->execute([
-    ':studio' => $studioRecord['id'],
-    ':weekday' => (int)$startDateTime->format('N'),
-]);
-$scheduleRows = $scheduleStmt->fetchAll();
+$scheduleRows = studioSchedulesForDate($pdo, (int)$studioRecord['id'], $startDateTime->format('Y-m-d'));
 $nameParts = preg_split('/\s+/', $name, 2);
 $firstName = $nameParts[0] ?? '';
 $lastName = $nameParts[1] ?? '';
